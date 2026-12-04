@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.DirectoryServices;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text.RegularExpressions;
@@ -13,11 +15,11 @@ record Entry(string Name, string Account, string Description, string Dn, bool Is
         .Any(field => field.Contains(filter, StringComparison.CurrentCultureIgnoreCase));
 }
 
-record Result(string Title, List<Entry> Entries);
+record Result(string Title, List<Entry> Entries, string Timing = "");
 
 static class AdSearch
 {
-    const string InChain = ":1.2.840.113556.1.4.1941:";
+    const int BatchSize = 50; // DNs per OR filter
     const string UserFilter = "(&(objectCategory=person)(objectClass=user))";
     const string GroupFilter = "(objectCategory=group)";
 
@@ -32,17 +34,29 @@ static class AdSearch
         if (name == "")
             throw new InvalidOperationException("Please enter a user or group name.");
 
+        // Step times, shown after the search: they tell where a slow directory spends them. No names in here.
+        var clock = Stopwatch.StartNew();
+        var steps = new List<string>();
+        var last = TimeSpan.Zero;
+        void Step(string step)
+        {
+            steps.Add($"{step} {(clock.Elapsed - last).TotalSeconds:0.0}");
+            last = clock.Elapsed;
+        }
+
         progress.Report("Connecting…");
         var (root, context, forest) = Connect(login);
         using var _ = root;
+        Step("connect");
         cancel.ThrowIfCancellationRequested();
         using var catalog = ConnectCatalog(login, forest);
+        Step("catalog");
 
         progress.Report(IsDn(name) ? "Looking up the selected entry…" : $"Looking up '{name}'…");
         var found = FindTarget(catalog ?? root, context, name, cancel);
         var dn = Text(found, "distinguishedName");
-        var chain = nested ? InChain : "";
         var sid = new SecurityIdentifier((byte[])found.Properties["objectSid"][0]!, 0);
+        Step("lookup");
 
         // The object may live in another domain of the forest than the one we signed in to.
         var (domainDn, dns) = DomainOf(dn);
@@ -51,41 +65,103 @@ static class AdSearch
             : Bind($"LDAP://{dns}/{domainDn}", login);
         var home = other ?? root;
 
+        var inDomain = new Stopwatch();
+        var inCatalog = new Stopwatch();
+        var queries = 0;
+        List<SearchResult> Timed(Stopwatch watch, DirectoryEntry scope, string filter)
+        {
+            queries++;
+            watch.Start();
+            try { return Query(scope, filter, cancel); }
+            finally { watch.Stop(); }
+        }
+
         // Own domain: all group types. Global catalog: universal memberships from the whole forest.
-        // shortcut: chains that cross domains (global group inside a universal group of another domain) and domain
-        // local groups of third domains can be missing; if needed, resolve level by level in every domain.
+        // shortcut: domain local groups of third domains, and members of another domain's global groups nested in a
+        // group, can be missing; if needed, also ask the domain of every group found.
         List<SearchResult> InForest(string filter) =>
-            [.. Query(home, filter, cancel), .. catalog == null ? [] : Query(catalog, filter, cancel)];
+            [.. Timed(inDomain, home, filter), .. catalog == null ? [] : Timed(inCatalog, catalog, filter)];
+
+        // Level by level over the indexed member/memberOf attributes: far cheaper for a domain controller than
+        // the recursive matching rule (LDAP_MATCHING_RULE_IN_CHAIN).
+        var levels = 0;
+        List<SearchResult> Related(List<string> start, string types, string attribute) => Walk(
+            start,
+            batch => InForest($"(&{types}{AnyOf(attribute, batch)})"),
+            r => Text(r, "distinguishedName"),
+            r => nested && IsGroup(r),
+            count => progress.Report($"Loading level {++levels} ({count} to check)…"),
+            cancel);
+
+        Result Done(string title, List<SearchResult> results)
+        {
+            Step("load");
+            var timing = string.Create(CultureInfo.InvariantCulture,
+                $"Done in {clock.Elapsed.TotalSeconds:0.0} s: {string.Join(", ", steps)} (domain {inDomain.Elapsed.TotalSeconds:0.0}, catalog {inCatalog.Elapsed.TotalSeconds:0.0}, {levels} levels, {queries} queries)");
+            return Build(title, results) with { Timing = timing };
+        }
 
         var note = catalog == null ? " (no global catalog, one domain only)" : "";
 
-        if (found.Properties["objectClass"].Contains("group"))
+        if (IsGroup(found))
         {
-            progress.Report($"Loading members of '{Text(found, "cn")}'…");
-            var users = InForest($"(&{UserFilter}(memberOf{chain}={Escape(dn)}))");
+            var members = Related([dn], nested ? $"(|{UserFilter}{GroupFilter})" : UserFilter, "memberOf");
+            var users = members.Where(r => !IsGroup(r)).ToList();
             // The primary group (e.g. Domain Users) is not listed in memberOf. BUILTIN groups cannot be one.
             // Ask the home domain only: the same RID exists in every domain.
             // shortcut: primary groups of subgroups are not resolved.
             if (sid.AccountDomainSid != null)
-                users.AddRange(Query(home, $"(&{UserFilter}(primaryGroupID={Rid(sid)}))", cancel));
-            return Build($"Users in group {Text(found, "cn")}{note}", users);
+                users.AddRange(Timed(inDomain, home, $"(&{UserFilter}(primaryGroupID={Rid(sid)}))"));
+            return Done($"Users in group {Text(found, "cn")}{note}", users);
         }
 
-        progress.Report($"Loading groups of '{Text(found, "cn")}'…");
-        var groups = InForest($"(&{GroupFilter}(member{chain}={Escape(dn)}))");
+        List<SearchResult> primary = [];
         if (found.Properties["primaryGroupID"].Count > 0 && sid.AccountDomainSid != null)
         {
             progress.Report("Resolving primary group…");
             var primarySid = new SecurityIdentifier($"{sid.AccountDomainSid.Value}-{found.Properties["primaryGroupID"][0]}");
-            foreach (var primary in Query(home, $"(&{GroupFilter}(objectSid={Bytes(primarySid)}))", cancel))
-            {
-                groups.Add(primary);
-                if (nested)
-                    groups.AddRange(InForest($"(&{GroupFilter}(member{InChain}={Escape(Text(primary, "distinguishedName"))}))"));
-            }
+            primary = Timed(inDomain, home, $"(&{GroupFilter}(objectSid={Bytes(primarySid)}))");
         }
-        return Build($"Groups of user {Text(found, "cn")} ({Text(found, "sAMAccountName")}){note}", groups);
+
+        // Nested: the groups above the primary group count too.
+        List<string> start = [dn, .. nested ? primary.Select(r => Text(r, "distinguishedName")) : []];
+        return Done($"Groups of user {Text(found, "cn")} ({Text(found, "sAMAccountName")}){note}",
+            [.. primary, .. Related(start, GroupFilter, "member")]);
     }
+
+    /// <summary>
+    /// Collects everything reachable from the start DNs: asks for the neighbours of a batch of DNs and continues
+    /// with those that can be expanded until nothing new shows up. Every hit is returned once; loops end.
+    /// </summary>
+    static List<T> Walk<T>(List<string> start, Func<string[], IEnumerable<T>> neighbours, Func<T, string> dnOf,
+        Func<T, bool> expand, Action<int> nextLevel, CancellationToken cancel)
+    {
+        var seen = new HashSet<string>(start, StringComparer.OrdinalIgnoreCase);
+        var hits = new List<T>();
+        var level = start;
+        while (level.Count > 0)
+        {
+            nextLevel(level.Count);
+            var following = new List<string>();
+            foreach (var batch in level.Chunk(BatchSize))
+            {
+                cancel.ThrowIfCancellationRequested();
+                foreach (var hit in neighbours(batch))
+                {
+                    if (!seen.Add(dnOf(hit))) continue;
+                    hits.Add(hit);
+                    if (expand(hit)) following.Add(dnOf(hit));
+                }
+            }
+            level = following;
+        }
+        return hits;
+    }
+
+    static string AnyOf(string attribute, IEnumerable<string> values) =>
+        $"(|{string.Concat(values.Select(v => $"({attribute}={Escape(v)})"))})";
+
+    static bool IsGroup(SearchResult r) => r.Properties["objectClass"].Contains("group");
 
     static DirectoryEntry Bind(string path, Login login) =>
         new(path, login.User == "" ? null : login.User, login.User == "" ? null : login.Password, Auth);
@@ -182,7 +258,7 @@ static class AdSearch
             Text(r, "sAMAccountName"),
             Text(r, "description"),
             Text(r, "distinguishedName"),
-            r.Properties["objectClass"].Contains("group")))
+            IsGroup(r)))
         .DistinctBy(e => e.Dn)
         .OrderBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase)
         .ToList());
@@ -218,8 +294,27 @@ static class AdSearch
         return string.Concat(bytes.Select(b => $"\\{b:x2}"));
     }
 
+    /// <summary>Made-up membership graph with a diamond, a loop back to the start and more entries than one batch.</summary>
+    static bool WalkTest()
+    {
+        var many = Enumerable.Range(0, BatchSize + 5).Select(i => $"g{i}").ToList();
+        var graph = new Dictionary<string, string[]>
+        {
+            ["start"] = ["a", "b"], ["a"] = ["c"], ["b"] = ["C"], ["c"] = ["start", "a", .. many], ["g54"] = ["end"],
+        };
+        List<int> sizes = [];
+        List<string> Run(bool nested) => Walk(["start"], batch => batch.SelectMany(d => graph.GetValueOrDefault(d, [])),
+            d => d, _ => nested, sizes.Add, CancellationToken.None);
+
+        return Run(false).SequenceEqual(["a", "b"])
+            && Run(true).SequenceEqual(["a", "b", "c", .. many, "end"])
+            && sizes.SequenceEqual([1, 1, 2, 1, BatchSize + 5, 1]);
+    }
+
     public static bool SelfTest() =>
-        new Entry("Sales Zürich", "grp_sz", "", "CN=x", true).Matches("ZÜRICH")
+        WalkTest()
+        && AnyOf("member", ["CN=a(1),DC=x", "CN=b,DC=x"]) == @"(|(member=CN=a\281\29,DC=x)(member=CN=b,DC=x))"
+        && new Entry("Sales Zürich", "grp_sz", "", "CN=x", true).Matches("ZÜRICH")
         && new Entry("a", "grp_sz", "", "CN=x", true).Matches("")
         && !new Entry("a", "b", "c", "d", false).Matches("x")
         && Escape(@"a*(b)\c" + "\0") == @"a\2a\28b\29\5cc\00"

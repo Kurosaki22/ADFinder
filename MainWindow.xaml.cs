@@ -122,7 +122,7 @@ partial class MainWindow : Window
                 .WaitAsync(cts.Token);
             if (!Current()) return null;
 
-            Status.Text = Ready;
+            Status.Text = $"{result.Timing}\n{Ready}";
             return result;
         }
         catch (OperationCanceledException)
