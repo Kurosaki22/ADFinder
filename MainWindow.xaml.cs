@@ -28,7 +28,7 @@ partial class MainWindow : Window
         LeftPane.SelectionChanged += async () => await LoadRight(TimeSpan.FromMilliseconds(300));
         LeftPane.Opened += async () => await LoadRight(TimeSpan.Zero);
         LeftPane.BackRequested += GoBack;
-        RightPane.SelectionChanged += () => Dn.Text = RightPane.Selected?.Dn ?? LeftPane.Selected?.Dn ?? "";
+        RightPane.SelectionChanged += () => ShowDetails(RightPane.Selected ?? LeftPane.Selected);
         RightPane.Opened += ContinueFromRight;
         LeftPane.Clear("Search results", "Enter a user or group name and press Enter.");
         ClearRight();
@@ -67,7 +67,7 @@ partial class MainWindow : Window
     {
         StopLoading();
         var entry = LeftPane.Selected;
-        Dn.Text = entry?.Dn ?? "";
+        ShowDetails(entry);
         if (entry == null)
         {
             ClearRight();
@@ -86,6 +86,12 @@ partial class MainWindow : Window
         UpdateBusy();
         if (result == null) RightPane.ShowHint("Nothing loaded. Double-click the row on the left to try again.");
         else RightPane.Show(result);
+    }
+
+    void ShowDetails(Entry? entry)
+    {
+        Description.Text = entry?.Description ?? "";
+        Dn.Text = entry?.Dn ?? "";
     }
 
     void StopLoading()

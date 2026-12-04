@@ -11,6 +11,7 @@
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
         <!-- Toolbar -->
@@ -50,13 +51,19 @@
             <local:ResultPane x:Name="RightPane" Grid.Column="2" Side="right"/>
         </Grid>
 
-        <!-- Full distinguished name of the row selected last; can be marked and copied. -->
+        <!-- Details of the row selected last; both can be marked and copied. -->
         <DockPanel Grid.Row="3" Margin="0,8,0,0">
-            <Label Content="DN:" Target="{Binding ElementName=Dn}" DockPanel.Dock="Left" VerticalAlignment="Center" Padding="0,0,8,0"/>
+            <Label Content="Descr_iption:" Target="{Binding ElementName=Description}" DockPanel.Dock="Left" Width="90"
+                   VerticalAlignment="Center" Padding="0,0,8,0"/>
+            <TextBox x:Name="Description" IsReadOnly="True" AutomationProperties.Name="Description"/>
+        </DockPanel>
+
+        <DockPanel Grid.Row="4" Margin="0,6,0,0">
+            <Label Content="DN:" Target="{Binding ElementName=Dn}" DockPanel.Dock="Left" Width="90" VerticalAlignment="Center" Padding="0,0,8,0"/>
             <TextBox x:Name="Dn" IsReadOnly="True" AutomationProperties.Name="Distinguished name"/>
         </DockPanel>
 
-        <TextBlock x:Name="Status" Grid.Row="4" Text="Ready." TextWrapping="Wrap" Margin="0,8,0,0"
+        <TextBlock x:Name="Status" Grid.Row="5" Text="Ready." TextWrapping="Wrap" Margin="0,8,0,0"
                    AutomationProperties.LiveSetting="Polite"/>
     </Grid>
 </Window>

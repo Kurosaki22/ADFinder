@@ -28,26 +28,56 @@
 
         <DataGrid x:Name="Rows" Grid.Row="3" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column"
                   GridLinesVisibility="None" SelectionMode="Single" HorizontalScrollBarVisibility="Disabled"
-                  CanUserReorderColumns="False" MinRowHeight="0"
+                  CanUserReorderColumns="False" MinRowHeight="0" RowHeight="24"
+                  RowBackground="#FCFCFC" AlternatingRowBackground="#ECECEC"
                   SelectionChanged="Rows_SelectionChanged" MouseDoubleClick="Rows_DoubleClick" PreviewKeyDown="Rows_PreviewKeyDown">
             <DataGrid.Resources>
-                <Style x:Key="Wrapped" TargetType="TextBlock">
-                    <Setter Property="TextWrapping" Value="Wrap"/>
-                    <Setter Property="Margin" Value="8,6"/>
-                </Style>
-                <Style x:Key="Trimmed" TargetType="TextBlock">
+                <!-- One line per entry; a cut-off text is shown in full as tooltip. -->
+                <Style x:Key="Line" TargetType="TextBlock">
                     <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
-                    <Setter Property="Margin" Value="8,6"/>
-                    <Setter Property="ToolTip" Value="{Binding Description}"/>
+                    <Setter Property="Margin" Value="8,0"/>
+                    <Setter Property="VerticalAlignment" Value="Center"/>
+                    <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                 </Style>
             </DataGrid.Resources>
+            <!-- The Fluent row and cell styles ignore the stripes and push the text out of low rows. An empty row
+                 style falls back to the plain one; the cell only centers its text. -->
+            <DataGrid.RowStyle>
+                <Style TargetType="DataGridRow"/>
+            </DataGrid.RowStyle>
+            <DataGrid.CellStyle>
+                <Style TargetType="DataGridCell">
+                    <Setter Property="Template">
+                        <Setter.Value>
+                            <ControlTemplate TargetType="DataGridCell">
+                                <Border Background="{TemplateBinding Background}">
+                                    <ContentPresenter VerticalAlignment="Center"/>
+                                </Border>
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
+                    <Style.Triggers>
+                        <Trigger Property="IsSelected" Value="True">
+                            <Setter Property="Background" Value="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}"/>
+                            <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.HighlightTextBrushKey}}"/>
+                        </Trigger>
+                        <!-- Only the list with the focus is highlighted strongly: the details below belong to it. -->
+                        <MultiTrigger>
+                            <MultiTrigger.Conditions>
+                                <Condition Property="IsSelected" Value="True"/>
+                                <Condition Property="Selector.IsSelectionActive" Value="False"/>
+                            </MultiTrigger.Conditions>
+                            <Setter Property="Background" Value="#BFDDF5"/>
+                            <Setter Property="Foreground" Value="Black"/>
+                        </MultiTrigger>
+                    </Style.Triggers>
+                </Style>
+            </DataGrid.CellStyle>
             <DataGrid.Columns>
                 <DataGridTextColumn Header="Name" Binding="{Binding Name, Mode=OneWay}" Width="5*"
-                                    ElementStyle="{StaticResource Wrapped}"/>
-                <DataGridTextColumn Header="Account" Binding="{Binding Account, Mode=OneWay}" Width="3*"
-                                    ElementStyle="{StaticResource Wrapped}"/>
-                <DataGridTextColumn Header="Description" Binding="{Binding Description, Mode=OneWay}" Width="4*"
-                                    ElementStyle="{StaticResource Trimmed}"/>
+                                    ElementStyle="{StaticResource Line}"/>
+                <DataGridTextColumn Header="Account" Binding="{Binding Account, Mode=OneWay}" Width="2*"
+                                    ElementStyle="{StaticResource Line}"/>
             </DataGrid.Columns>
         </DataGrid>
 
