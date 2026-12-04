@@ -1,6 +1,7 @@
 using System.DirectoryServices;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
+using System.Text.RegularExpressions;
 
 namespace ADFinder;
 
@@ -31,49 +32,69 @@ static class AdSearch
         if (name == "")
             throw new InvalidOperationException("Bitte einen User- oder Gruppennamen eingeben.");
 
-        using var root = Connect(login);
-        var found = FindTarget(root, name);
+        var (root, context, forest) = Connect(login);
+        using var _ = root;
+        using var catalog = ConnectCatalog(login, forest);
+
+        var found = FindTarget(catalog ?? root, context, name);
         var dn = Text(found, "distinguishedName");
         var chain = nested ? InChain : "";
         var sid = new SecurityIdentifier((byte[])found.Properties["objectSid"][0]!, 0);
 
+        // Das Objekt kann in einer anderen Domäne des Forests liegen als die Anmeldung.
+        var (domainDn, dns) = DomainOf(dn);
+        using var other = domainDn.Equals(context, StringComparison.OrdinalIgnoreCase)
+            ? null
+            : Bind($"LDAP://{dns}/{domainDn}", login);
+        var home = other ?? root;
+
+        // Eigene Domäne: alle Gruppenarten. Global Catalog: universelle Mitgliedschaften aus dem ganzen Forest.
+        // shortcut: Ketten, die die Domäne wechseln (globale Gruppe in universeller Gruppe einer anderen Domäne),
+        // und domänenlokale Gruppen dritter Domänen können fehlen; bei Bedarf Stufe für Stufe je Domäne auflösen.
+        List<SearchResult> InForest(string filter) =>
+            [.. Query(home, filter), .. catalog == null ? [] : Query(catalog, filter)];
+
+        var note = catalog == null ? " (ohne Global Catalog, nur eine Domäne)" : "";
+
         if (found.Properties["objectClass"].Contains("group"))
         {
-            var members = $"(memberOf{chain}={Escape(dn)})";
+            var users = InForest($"(&{UserFilter}(memberOf{chain}={Escape(dn)}))");
             // Die Primärgruppe (z. B. Domain Users) steht nicht in memberOf. BUILTIN-Gruppen können keine sein.
-            // shortcut: Primärgruppen von Untergruppen werden nicht aufgelöst; bei Bedarf deren RIDs hier mit-verodern.
+            // Nur in der eigenen Domäne fragen: dieselbe RID gibt es in jeder Domäne.
+            // shortcut: Primärgruppen von Untergruppen werden nicht aufgelöst.
             if (sid.AccountDomainSid != null)
-                members = $"(|{members}(primaryGroupID={Rid(sid)}))";
-            return Build($"User in Gruppe {Text(found, "cn")}", Query(root, $"(&{UserFilter}{members})"));
+                users.AddRange(Query(home, $"(&{UserFilter}(primaryGroupID={Rid(sid)}))"));
+            return Build($"User in Gruppe {Text(found, "cn")}{note}", users);
         }
 
-        var groups = Query(root, $"(&{GroupFilter}(member{chain}={Escape(dn)}))");
+        var groups = InForest($"(&{GroupFilter}(member{chain}={Escape(dn)}))");
         if (found.Properties["primaryGroupID"].Count > 0 && sid.AccountDomainSid != null)
         {
             var primarySid = new SecurityIdentifier($"{sid.AccountDomainSid.Value}-{found.Properties["primaryGroupID"][0]}");
-            foreach (var primary in Query(root, $"(&{GroupFilter}(objectSid={Bytes(primarySid)}))"))
+            foreach (var primary in Query(home, $"(&{GroupFilter}(objectSid={Bytes(primarySid)}))"))
             {
                 groups.Add(primary);
                 if (nested)
-                    groups.AddRange(Query(root, $"(&{GroupFilter}(member{InChain}={Escape(Text(primary, "distinguishedName"))}))"));
+                    groups.AddRange(InForest($"(&{GroupFilter}(member{InChain}={Escape(Text(primary, "distinguishedName"))}))"));
             }
         }
-        return Build($"Gruppen von User {Text(found, "cn")} ({Text(found, "sAMAccountName")})", groups);
+        return Build($"Gruppen von User {Text(found, "cn")} ({Text(found, "sAMAccountName")}){note}", groups);
     }
 
-    static DirectoryEntry Connect(Login login)
-    {
-        var prefix = login.Server == "" ? "LDAP://" : $"LDAP://{login.Server}/";
-        var user = login.User == "" ? null : login.User;
-        var password = user == null ? null : login.Password;
+    static DirectoryEntry Bind(string path, Login login) =>
+        new(path, login.User == "" ? null : login.User, login.User == "" ? null : login.Password, Auth);
 
+    static (DirectoryEntry Root, string Context, string Forest) Connect(Login login)
+    {
+        var prefix = Prefix("LDAP", login);
         try
         {
-            using var rootDse = new DirectoryEntry(prefix + "RootDSE", user, password, Auth);
+            using var rootDse = Bind(prefix + "RootDSE", login);
             var context = (string)rootDse.Properties["defaultNamingContext"][0]!;
-            var root = new DirectoryEntry(prefix + context, user, password, Auth);
+            var forest = (string)rootDse.Properties["rootDomainNamingContext"][0]!;
+            var root = Bind(prefix + context, login);
             _ = root.NativeObject; // erzwingt die Anmeldung
-            return root;
+            return (root, context, forest);
         }
         catch (COMException ex)
         {
@@ -82,21 +103,55 @@ static class AdSearch
         }
     }
 
-    static SearchResult FindTarget(DirectoryEntry root, string name)
+    /// <summary>Suchwurzel für den ganzen Forest, oder null, wenn kein Global Catalog erreichbar ist.</summary>
+    // shortcut: erfasst den Domänenbaum der Stammdomäne; weitere Bäume desselben Forests nicht.
+    static DirectoryEntry? ConnectCatalog(Login login, string forest)
+    {
+        var gc = Bind(Prefix("GC", login) + forest, login);
+        try
+        {
+            _ = gc.NativeObject; // Fehler hier abfangen, nicht erst bei der Suche
+            return gc;
+        }
+        catch (Exception ex) when (ex is COMException or UnauthorizedAccessException)
+        {
+            gc.Dispose();
+            return null;
+        }
+    }
+
+    static string Prefix(string provider, Login login) =>
+        login.Server == "" ? $"{provider}://" : $"{provider}://{login.Server}/";
+
+    static SearchResult FindTarget(DirectoryEntry scope, string context, string name)
     {
         var types = $"(|{UserFilter}{GroupFilter})";
         var value = Escape(name);
-        var hits = Query(root, $"(&{types}(|(sAMAccountName={value})(userPrincipalName={value})))");
+        var hits = Query(scope, $"(&{types}(|(sAMAccountName={value})(userPrincipalName={value})))");
         if (hits.Count == 0)
-            hits = Query(root, $"(&{types}(cn={value}))");
+            hits = Query(scope, $"(&{types}(cn={value}))");
+
+        // Gleiche Namen gibt es in mehreren Domänen: die eigene bzw. eingetragene hat Vorrang.
+        var local = hits.Where(h => DomainOf(Text(h, "distinguishedName")).Dn.Equals(context, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (local.Count == 1)
+            return local[0];
 
         return hits.Count switch
         {
             1 => hits[0],
             0 => throw new InvalidOperationException($"Kein User und keine Gruppe '{name}' gefunden."),
-            _ => throw new InvalidOperationException("Mehrdeutig, bitte den Kontonamen eingeben: "
-                    + string.Join(", ", hits.Select(h => Text(h, "sAMAccountName")))),
+            _ => throw new InvalidOperationException("Mehrdeutig, bitte Kontonamen oder Domäne eingeben: "
+                    + string.Join(", ", hits.Select(h => $"{Text(h, "sAMAccountName")} ({DomainOf(Text(h, "distinguishedName")).Dns})"))),
         };
+    }
+
+    /// <summary>Domänenteil eines DN, als DN und als DNS-Name.</summary>
+    static (string Dn, string Dns) DomainOf(string dn)
+    {
+        var parts = Regex.Split(dn, @"(?<!\\),")
+            .Where(p => p.StartsWith("DC=", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        return (string.Join(",", parts), string.Join(".", parts.Select(p => p[3..])));
     }
 
     static List<SearchResult> Query(DirectoryEntry root, string filter)
@@ -154,6 +209,7 @@ static class AdSearch
         && Normalize(@"  FIRMA\mmuster ") == "mmuster"
         && Normalize("m.muster@firma.local") == "m.muster@firma.local"
         && Normalize("Domain Users") == "Domain Users"
+        && DomainOf(@"CN=Doe\, John,OU=x,DC=sub,DC=firma,DC=local") == ("DC=sub,DC=firma,DC=local", "sub.firma.local")
         && Rid(new SecurityIdentifier("S-1-5-21-1-2-3-513")) == "513"
         && new SecurityIdentifier("S-1-5-32-544").AccountDomainSid == null
         && Bytes(new SecurityIdentifier("S-1-5-32-544")) == @"\01\02\00\00\00\00\00\05\20\00\00\00\20\02\00\00";

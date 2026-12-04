@@ -1,3 +1,7 @@
 bin/
 obj/
 publish/
+# Screenshots können vertrauliche Daten zeigen und gehören nie ins Repo.
+*.png
+*.jpg
+*.webp
