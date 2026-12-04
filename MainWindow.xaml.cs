@@ -8,10 +8,15 @@ namespace ADFinder;
 
 partial class MainWindow : Window
 {
+    record View(Result Result, string Filter, Entry? Selected);
+
+    const string Ready = "Click a row to see its content on the right. Double-click on the right to continue from there.";
+
+    readonly Stack<View> history = new();
     readonly Stopwatch elapsed = new();
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
-    CancellationTokenSource? running;
-    Result? result;
+    CancellationTokenSource? searching; // fills the left list
+    CancellationTokenSource? loading;   // fills the right list
     string phase = "";
 
     public MainWindow()
@@ -19,110 +24,184 @@ partial class MainWindow : Window
         InitializeComponent();
         timer.Tick += (_, _) => ShowPhase();
         Loaded += (_, _) => Query.Focus();
+
+        LeftPane.SelectionChanged += async () => await LoadRight(TimeSpan.FromMilliseconds(300));
+        LeftPane.Opened += async () => await LoadRight(TimeSpan.Zero);
+        LeftPane.BackRequested += GoBack;
+        RightPane.SelectionChanged += () => Dn.Text = RightPane.Selected?.Dn ?? LeftPane.Selected?.Dn ?? "";
+        RightPane.Opened += ContinueFromRight;
+        LeftPane.Clear("Search results", "Enter a user or group name and press Enter.");
+        ClearRight();
+        Status.Text = Ready;
     }
 
     async void Search_Click(object sender, RoutedEventArgs e)
     {
         var input = Query.Text.Trim();
-        if (input == "" || running != null) return;
+        if (input == "" || searching != null) return;
 
+        StopLoading();
+        history.Clear();
+        LeftPane.CanGoBack = false;
+        LeftPane.Clear($"Results for “{input}”", "");
+        ClearRight();
+
+        using var cts = new CancellationTokenSource();
+        searching = cts;
+        var result = await Load(input, LeftPane, cts, TimeSpan.Zero);
+        searching = null;
+        UpdateBusy();
+        if (result == null)
+        {
+            LeftPane.ShowHint("Nothing loaded.");
+            Query.Focus();
+            return;
+        }
+
+        LeftPane.Show(result);
+        LeftPane.FocusFilter();
+    }
+
+    /// <summary>Loads what is inside the entry selected on the left: members of a group, groups of a user.</summary>
+    async Task LoadRight(TimeSpan delay)
+    {
+        StopLoading();
+        var entry = LeftPane.Selected;
+        Dn.Text = entry?.Dn ?? "";
+        if (entry == null)
+        {
+            ClearRight();
+            UpdateBusy();
+            return;
+        }
+
+        RightPane.Clear(entry.IsGroup ? $"Members of {entry.Name}" : $"Groups of {entry.Name}", "");
+        using var cts = new CancellationTokenSource();
+        loading = cts;
+        // The short delay keeps arrow keys from firing one directory query per row.
+        var result = await Load(entry.Dn, RightPane, cts, delay);
+        if (loading != cts) return; // another row was selected meanwhile
+
+        loading = null;
+        UpdateBusy();
+        if (result == null) RightPane.ShowHint("Nothing loaded. Double-click the row on the left to try again.");
+        else RightPane.Show(result);
+    }
+
+    void StopLoading()
+    {
+        var old = loading;
+        loading = null; // first, so that the cancelled load knows it was replaced
+        old?.Cancel();
+    }
+
+    /// <summary>Runs one directory search with progress in the given pane. Returns null if cancelled, replaced or failed.</summary>
+    async Task<Result?> Load(string input, ResultPane pane, CancellationTokenSource cts, TimeSpan delay)
+    {
         var login = new Login(Domain.Text.Trim(), UserName.Text.Trim(), Password.Password);
         var nested = Nested.IsChecked == true;
-        using var cts = new CancellationTokenSource();
+        bool Current() => (pane == LeftPane ? searching : loading) == cts;
         // Late progress messages of an abandoned search must not reach the UI.
         var progress = new Progress<string>(text =>
         {
-            if (running != cts || cts.IsCancellationRequested) return;
+            if (!Current() || cts.IsCancellationRequested) return;
             phase = text;
+            pane.SetBusy(text);
             ShowPhase();
         });
-
-        result = null;
-        Results.Items.Filter = null;
-        Results.ItemsSource = null;
-        Filter.Clear();
-        EmptyHint.Text = "";
-        phase = "Searching…";
-        elapsed.Restart();
-        SetBusy(cts);
-        Control? focus = null;
         try
         {
+            UpdateBusy();
+            await Task.Delay(delay, cts.Token);
+            phase = "Searching…";
+            elapsed.Restart();
+            pane.SetBusy(phase);
+            ShowPhase();
             // LDAP calls cannot be interrupted: WaitAsync frees the UI at once, the token stops the worker at its next step.
-            result = await Task.Run(() => AdSearch.Search(input, nested, login, progress, cts.Token), cts.Token)
+            var result = await Task.Run(() => AdSearch.Search(input, nested, login, progress, cts.Token), cts.Token)
                 .WaitAsync(cts.Token);
-            Results.ItemsSource = result.Entries;
-            ShowCount();
-            focus = Filter;
+            if (!Current()) return null;
+
+            Status.Text = Ready;
+            return result;
         }
         catch (OperationCanceledException)
         {
-            Status.Text = "Search cancelled.";
-            focus = Query;
+            if (Current()) Status.Text = "Search cancelled.";
         }
         catch (UnauthorizedAccessException ex)
         {
+            if (!Current()) return null;
+
             LoginPanel.Visibility = Visibility.Visible;
             Status.Text = "No access to Active Directory. Enter domain/DC and credentials, then search again.\n"
                 + ex.Message.Trim();
-            focus = Domain.Text == "" ? Domain : UserName;
         }
         catch (Exception ex)
         {
-            Status.Text = ex.Message;
-            focus = Query;
+            if (Current()) Status.Text = ex.Message;
         }
         finally
         {
-            SetBusy(null);
-            focus?.Focus();
+            if (Current()) pane.SetBusy(null);
         }
+        return null;
     }
 
-    void Cancel_Click(object sender, RoutedEventArgs e) => running?.Cancel();
-
-    void SetBusy(CancellationTokenSource? search)
+    /// <summary>The right list moves to the left, with the opened row selected.</summary>
+    void ContinueFromRight()
     {
-        running = search;
-        var busy = search != null;
+        if (searching != null || LeftPane.Result == null || RightPane.Result is not { } next || RightPane.Selected is not { } entry) return;
+
+        history.Push(new View(LeftPane.Result, LeftPane.FilterText, LeftPane.Selected));
+        LeftPane.CanGoBack = true;
+        LeftPane.Show(next, "", entry);
+    }
+
+    void GoBack()
+    {
+        if (searching != null || !history.TryPop(out var view)) return;
+
+        LeftPane.CanGoBack = history.Count > 0;
+        LeftPane.Show(view.Result, view.Filter, view.Selected);
+    }
+
+    protected override void OnPreviewKeyDown(KeyEventArgs e)
+    {
+        base.OnPreviewKeyDown(e);
+        // With Alt held, WPF reports the arrow as a system key.
+        if (e.Key != Key.System || e.SystemKey != Key.Left) return;
+
+        e.Handled = true;
+        GoBack();
+    }
+
+    void Cancel_Click(object sender, RoutedEventArgs e)
+    {
+        searching?.Cancel();
+        loading?.Cancel();
+    }
+
+    void ClearRight() => RightPane.Clear("Content", "Select a row on the left.");
+
+    void UpdateBusy()
+    {
+        // While a new search runs, its inputs are locked; loading the right side keeps everything usable.
         foreach (var control in new Control[] { Query, Domain, Nested, UserName, Password, SearchButton })
-            control.IsEnabled = !busy;
+            control.IsEnabled = searching == null;
+        var busy = searching != null || loading != null;
         CancelButton.IsEnabled = busy;
-        Progress.Visibility = busy ? Visibility.Visible : Visibility.Hidden;
-        if (busy)
-        {
-            timer.Start();
-            ShowPhase();
-            CancelButton.Focus();
-        }
+        if (busy) timer.Start();
         else
         {
             timer.Stop();
+            RightPane.SetBusy(null);
         }
     }
 
-    void ShowPhase() => Status.Text = $"{phase} ({elapsed.Elapsed.TotalSeconds:0} s) – press Esc to cancel";
-
-    void Filter_TextChanged(object sender, TextChangedEventArgs e)
+    void ShowPhase()
     {
-        if (result == null) return;
-
-        // Filtering the view keeps the user's column sorting.
-        var text = Filter.Text.Trim();
-        Results.Items.Filter = item => ((Entry)item).Matches(text);
-        ShowCount();
-    }
-
-    // Enter in the filter box must not start a new directory search.
-    void Filter_PreviewKeyDown(object sender, KeyEventArgs e) => e.Handled = e.Key == Key.Enter;
-
-    void ShowCount()
-    {
-        if (result == null) return;
-
-        var total = result.Entries.Count;
-        var shown = Results.Items.Count;
-        Status.Text = shown == total ? $"{result.Title}: {total} results" : $"{result.Title}: {shown} of {total} results";
-        EmptyHint.Text = shown > 0 ? "" : total == 0 ? "No results." : "No entries match the filter.";
+        if (searching != null || loading != null)
+            Status.Text = $"{phase} ({elapsed.Elapsed.TotalSeconds:0} s) – press Esc to cancel";
     }
 }

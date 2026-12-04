@@ -7,7 +7,7 @@ namespace ADFinder;
 
 record Login(string Server, string User, string Password);
 
-record Entry(string Name, string Account, string Description, string Dn)
+record Entry(string Name, string Account, string Description, string Dn, bool IsGroup)
 {
     public bool Matches(string filter) => new[] { Name, Account, Description, Dn }
         .Any(field => field.Contains(filter, StringComparison.CurrentCultureIgnoreCase));
@@ -38,7 +38,7 @@ static class AdSearch
         cancel.ThrowIfCancellationRequested();
         using var catalog = ConnectCatalog(login, forest);
 
-        progress.Report($"Looking up '{name}'…");
+        progress.Report(IsDn(name) ? "Looking up the selected entry…" : $"Looking up '{name}'…");
         var found = FindTarget(catalog ?? root, context, name, cancel);
         var dn = Text(found, "distinguishedName");
         var chain = nested ? InChain : "";
@@ -133,8 +133,9 @@ static class AdSearch
     {
         var types = $"(|{UserFilter}{GroupFilter})";
         var value = Escape(name);
-        var hits = Query(scope, $"(&{types}(|(sAMAccountName={value})(userPrincipalName={value})))", cancel);
-        if (hits.Count == 0)
+        var match = IsDn(name) ? $"(distinguishedName={value})" : $"(|(sAMAccountName={value})(userPrincipalName={value}))";
+        var hits = Query(scope, $"(&{types}{match})", cancel);
+        if (hits.Count == 0 && !IsDn(name))
             hits = Query(scope, $"(&{types}(cn={value}))", cancel);
 
         // The same name can exist in several domains: the own (or entered) domain wins.
@@ -180,7 +181,8 @@ static class AdSearch
             Text(r, "displayName") is { Length: > 0 } display ? display : Text(r, "cn"),
             Text(r, "sAMAccountName"),
             Text(r, "description"),
-            Text(r, "distinguishedName")))
+            Text(r, "distinguishedName"),
+            r.Properties["objectClass"].Contains("group")))
         .DistinctBy(e => e.Dn)
         .OrderBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase)
         .ToList());
@@ -188,12 +190,15 @@ static class AdSearch
     static string Text(SearchResult r, string property) =>
         r.Properties[property].Count > 0 ? r.Properties[property][0]?.ToString() ?? "" : "";
 
-    /// <summary>"DOMAIN\name" becomes "name"; everything else stays.</summary>
+    /// <summary>"DOMAIN\name" becomes "name"; everything else, including a DN, stays.</summary>
     static string Normalize(string input)
     {
         var s = input.Trim();
-        return s[(s.IndexOf('\\') + 1)..];
+        return IsDn(s) ? s : s[(s.IndexOf('\\') + 1)..];
     }
+
+    static bool IsDn(string s) =>
+        s.StartsWith("CN=", StringComparison.OrdinalIgnoreCase) && s.Contains(",DC=", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>LDAP filter escaping as of RFC 4515.</summary>
     static string Escape(string value) => value
@@ -214,14 +219,15 @@ static class AdSearch
     }
 
     public static bool SelfTest() =>
-        new Entry("Sales Zürich", "grp_sz", "", "CN=x").Matches("ZÜRICH")
-        && new Entry("a", "grp_sz", "", "CN=x").Matches("")
-        && !new Entry("a", "b", "c", "d").Matches("x")
+        new Entry("Sales Zürich", "grp_sz", "", "CN=x", true).Matches("ZÜRICH")
+        && new Entry("a", "grp_sz", "", "CN=x", true).Matches("")
+        && !new Entry("a", "b", "c", "d", false).Matches("x")
         && Escape(@"a*(b)\c" + "\0") == @"a\2a\28b\29\5cc\00"
         && Escape(@"CN=Doe\, John,DC=x") == @"CN=Doe\5c, John,DC=x"
         && Normalize(@"  CORP\jdoe ") == "jdoe"
         && Normalize("j.doe@corp.local") == "j.doe@corp.local"
         && Normalize("Domain Users") == "Domain Users"
+        && Normalize(@"CN=Doe\, John,DC=corp,DC=local") == @"CN=Doe\, John,DC=corp,DC=local"
         && DomainOf(@"CN=Doe\, John,OU=x,DC=sub,DC=corp,DC=local") == ("DC=sub,DC=corp,DC=local", "sub.corp.local")
         && Rid(new SecurityIdentifier("S-1-5-21-1-2-3-513")) == "513"
         && new SecurityIdentifier("S-1-5-32-544").AccountDomainSid == null

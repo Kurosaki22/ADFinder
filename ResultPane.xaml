@@ -1,0 +1,57 @@
+<UserControl x:Class="ADFinder.ResultPane" x:ClassModifier="internal"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- One side of the explorer: heading, filter and a compact list. -->
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="4"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <DockPanel Height="32">
+            <Button x:Name="BackButton" DockPanel.Dock="Left" Content="← Back" Visibility="Collapsed" Margin="0,0,8,0"
+                    Padding="10,2" ToolTip="Alt+Left" AutomationProperties.Name="Back" Click="Back_Click"/>
+            <TextBlock x:Name="Heading" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                       ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+        </DockPanel>
+
+        <DockPanel Grid.Row="1" Margin="0,4,0,2">
+            <Label x:Name="FilterLabel" DockPanel.Dock="Left" Content="Filter:" Target="{Binding ElementName=Filter}"
+                   VerticalAlignment="Center" Padding="0,0,8,0"/>
+            <TextBox x:Name="Filter" TextChanged="Filter_TextChanged" PreviewKeyDown="Filter_PreviewKeyDown"/>
+        </DockPanel>
+
+        <ProgressBar x:Name="Progress" Grid.Row="2" IsIndeterminate="True" Height="3" Visibility="Hidden"
+                     AutomationProperties.Name="Search in progress"/>
+
+        <DataGrid x:Name="Rows" Grid.Row="3" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column"
+                  GridLinesVisibility="None" SelectionMode="Single" HorizontalScrollBarVisibility="Disabled"
+                  CanUserReorderColumns="False" MinRowHeight="0"
+                  SelectionChanged="Rows_SelectionChanged" MouseDoubleClick="Rows_DoubleClick" PreviewKeyDown="Rows_PreviewKeyDown">
+            <DataGrid.Resources>
+                <Style x:Key="Wrapped" TargetType="TextBlock">
+                    <Setter Property="TextWrapping" Value="Wrap"/>
+                    <Setter Property="Margin" Value="8,6"/>
+                </Style>
+                <Style x:Key="Trimmed" TargetType="TextBlock">
+                    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+                    <Setter Property="Margin" Value="8,6"/>
+                    <Setter Property="ToolTip" Value="{Binding Description}"/>
+                </Style>
+            </DataGrid.Resources>
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="Name" Binding="{Binding Name, Mode=OneWay}" Width="5*"
+                                    ElementStyle="{StaticResource Wrapped}"/>
+                <DataGridTextColumn Header="Account" Binding="{Binding Account, Mode=OneWay}" Width="3*"
+                                    ElementStyle="{StaticResource Wrapped}"/>
+                <DataGridTextColumn Header="Description" Binding="{Binding Description, Mode=OneWay}" Width="4*"
+                                    ElementStyle="{StaticResource Trimmed}"/>
+            </DataGrid.Columns>
+        </DataGrid>
+
+        <TextBlock x:Name="Hint" Grid.Row="3" Margin="24" Opacity="0.7" TextWrapping="Wrap" TextAlignment="Center"
+                   HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
+    </Grid>
+</UserControl>
