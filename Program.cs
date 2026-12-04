@@ -1,3 +1,5 @@
+using System.Windows;
+
 namespace ADFinder;
 
 static class Program
@@ -8,8 +10,8 @@ static class Program
         if (args.Contains("--selftest"))
             return AdSearch.SelfTest() ? 0 : 1;
 
-        ApplicationConfiguration.Initialize();
-        Application.Run(new MainForm());
-        return 0;
+        // Windows 11 Fluent look, follows the system's light/dark setting and accent color.
+        var app = new Application { ThemeMode = ThemeMode.System };
+        return app.Run(new MainWindow());
     }
 }

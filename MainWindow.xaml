@@ -1,0 +1,85 @@
+<Window x:Class="ADFinder.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="AD Finder" Width="1040" Height="660" MinWidth="760" MinHeight="480"
+        WindowStartupLocation="CenterScreen">
+    <Grid Margin="20,12,20,16">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Search bar -->
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="280"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel Margin="0,0,12,0">
+                <Label Content="_User or group" Target="{Binding ElementName=Query}" Padding="0,0,0,4"/>
+                <TextBox x:Name="Query" AutomationProperties.Name="User or group"/>
+            </StackPanel>
+            <StackPanel Grid.Column="1" Margin="0,0,12,0">
+                <Label Content="_Domain / DC (empty = your domain)" Target="{Binding ElementName=Domain}" Padding="0,0,0,4"/>
+                <TextBox x:Name="Domain" AutomationProperties.Name="Domain or domain controller"/>
+            </StackPanel>
+            <Button x:Name="SearchButton" Grid.Column="2" IsDefault="True" Click="Search_Click"
+                    Style="{DynamicResource AccentButtonStyle}" MinWidth="104" VerticalAlignment="Bottom" Margin="0,0,8,0"
+                    AutomationProperties.Name="Search">
+                <!-- The accent style does not process the access key of a plain string. -->
+                <AccessText Text="_Search"/>
+            </Button>
+            <Button x:Name="CancelButton" Grid.Column="3" Content="_Cancel" IsCancel="True" IsEnabled="False" Click="Cancel_Click"
+                    MinWidth="104" VerticalAlignment="Bottom" AutomationProperties.Name="Cancel"/>
+        </Grid>
+
+        <CheckBox x:Name="Nested" Grid.Row="1" Content="Include _nested memberships" IsChecked="True" Margin="0,8,0,0"
+                  AutomationProperties.Name="Include nested memberships"/>
+
+        <!-- Only shown when the signed-in Windows user cannot reach the directory. -->
+        <StackPanel x:Name="LoginPanel" Grid.Row="2" Orientation="Horizontal" Margin="0,12,0,0" Visibility="Collapsed">
+            <StackPanel Width="280" Margin="0,0,12,0">
+                <Label Content="User n_ame (DOMAIN\user)" Target="{Binding ElementName=UserName}" Padding="0,0,0,4"/>
+                <TextBox x:Name="UserName" AutomationProperties.Name="User name"/>
+            </StackPanel>
+            <StackPanel Width="280">
+                <Label Content="_Password" Target="{Binding ElementName=Password}" Padding="0,0,0,4"/>
+                <PasswordBox x:Name="Password" AutomationProperties.Name="Password"/>
+            </StackPanel>
+        </StackPanel>
+
+        <StackPanel Grid.Row="3" Margin="0,16,0,8">
+            <Label Content="_Filter results" Target="{Binding ElementName=Filter}" Padding="0,0,0,4"/>
+            <TextBox x:Name="Filter" Width="360" HorizontalAlignment="Left" AutomationProperties.Name="Filter results"
+                     TextChanged="Filter_TextChanged" PreviewKeyDown="Filter_PreviewKeyDown"/>
+        </StackPanel>
+
+        <Grid Grid.Row="4">
+            <DataGrid x:Name="Results" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column"
+                      GridLinesVisibility="Horizontal" AutomationProperties.Name="Results">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="Name" Binding="{Binding Name, Mode=OneWay}" Width="220"/>
+                    <DataGridTextColumn Header="Account" Binding="{Binding Account, Mode=OneWay}" Width="200"/>
+                    <DataGridTextColumn Header="Description" Binding="{Binding Description, Mode=OneWay}" Width="240"/>
+                    <DataGridTextColumn Header="Distinguished name" Binding="{Binding Dn, Mode=OneWay}" Width="*" MinWidth="420"/>
+                </DataGrid.Columns>
+            </DataGrid>
+            <TextBlock x:Name="EmptyHint" Text="Enter a user or group name and press Enter." Opacity="0.7"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
+        </Grid>
+
+        <StackPanel Grid.Row="5" Margin="0,12,0,0">
+            <!-- Hidden, not Collapsed, so the layout does not jump when a search starts. -->
+            <ProgressBar x:Name="Progress" IsIndeterminate="True" Height="4" Visibility="Hidden"
+                         AutomationProperties.Name="Search in progress"/>
+            <TextBlock x:Name="Status" Text="Ready." TextWrapping="Wrap" MinHeight="36" Margin="0,8,0,0"
+                       AutomationProperties.LiveSetting="Polite"/>
+        </StackPanel>
+    </Grid>
+</Window>
