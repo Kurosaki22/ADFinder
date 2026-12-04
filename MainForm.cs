@@ -2,10 +2,10 @@ namespace ADFinder;
 
 class MainForm : Form
 {
-    readonly TextBox query = new() { Width = 320, PlaceholderText = "User oder Gruppe", AccessibleName = "User oder Gruppe" };
+    readonly TextBox query = new() { Width = 260,PlaceholderText = "User oder Gruppe", AccessibleName = "User oder Gruppe" };
     readonly Button search = new() { Text = "&Suchen", AutoSize = true };
     readonly CheckBox nested = new() { Text = "&Verschachtelt", Checked = true, AutoSize = true };
-    readonly TextBox server = new() { Width = 180, PlaceholderText = "firma.local oder DC-Name", AccessibleName = "Domäne oder Domain Controller" };
+    readonly TextBox server = new() { Width = 180, PlaceholderText = "leer = eigene Domäne",AccessibleName = "Domäne oder Domain Controller" };
     readonly TextBox user = new() { Width = 180, PlaceholderText = @"FIRMA\benutzer", AccessibleName = "Benutzer" };
     readonly TextBox password = new() { Width = 180, UseSystemPasswordChar = true, AccessibleName = "Passwort" };
     readonly FlowLayoutPanel loginPanel = Row();
@@ -22,11 +22,11 @@ class MainForm : Form
         ClientSize = new Size(900, 560);
 
         var searchRow = Row();
-        searchRow.Controls.AddRange([query, search, nested]);
+        // Domäne immer sichtbar (für andere Domänen); Zugangsdaten erst, wenn der Windows-User nicht reicht.
+        searchRow.Controls.AddRange([query, search, nested, Caption("&Domäne / DC:"), server]);
 
         loginPanel.Visible = false;
         loginPanel.Controls.AddRange([
-            Caption("Domäne / DC:"), server,
             Caption("Benutzer:"), user,
             Caption("Passwort:"), password]);
 
