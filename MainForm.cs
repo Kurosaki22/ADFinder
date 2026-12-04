@@ -9,7 +9,9 @@ class MainForm : Form
     readonly TextBox user = new() { Width = 180, PlaceholderText = @"FIRMA\benutzer", AccessibleName = "Benutzer" };
     readonly TextBox password = new() { Width = 180, UseSystemPasswordChar = true, AccessibleName = "Passwort" };
     readonly FlowLayoutPanel loginPanel = Row();
+    readonly TextBox filter = new() { Width = 320, PlaceholderText = "Ergebnisliste filtern", AccessibleName = "Ergebnisliste filtern" };
     readonly ListView list = new() { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true };
+    Result? result;
     readonly Label status = new() { Dock = DockStyle.Bottom, AutoSize = false, Height = 48, Padding = new Padding(6) };
 
     public MainForm()
@@ -28,16 +30,47 @@ class MainForm : Form
             Caption("Benutzer:"), user,
             Caption("Passwort:"), password]);
 
+        var filterRow = Row();
+        filterRow.Controls.AddRange([Caption("&Filter:"), filter]);
+
         list.Columns.Add("Name", 220);
         list.Columns.Add("Konto", 160);
         list.Columns.Add("Beschreibung", 220);
         list.Columns.Add("Pfad (DN)", 500);
 
         // Dock-Reihenfolge: zuletzt hinzugefügt wird zuerst angedockt.
-        Controls.AddRange([list, status, loginPanel, searchRow]);
+        Controls.AddRange([list, status, filterRow, loginPanel, searchRow]);
+        // Tab-Reihenfolge wie die Anzeige von oben nach unten.
+        searchRow.TabIndex = 0;
+        loginPanel.TabIndex = 1;
+        filterRow.TabIndex = 2;
+        list.TabIndex = 3;
 
         AcceptButton = search;
         search.Click += async (_, _) => await RunSearch();
+        filter.TextChanged += (_, _) => ShowEntries();
+        // Enter im Filterfeld soll nicht neu im AD suchen.
+        filter.Enter += (_, _) => AcceptButton = null;
+        filter.Leave += (_, _) => AcceptButton = search;
+    }
+
+    void ShowEntries()
+    {
+        if (result == null) return;
+
+        var text = filter.Text.Trim();
+        var items = result.Entries
+            .Where(e => e.Matches(text))
+            .Select(e => new ListViewItem([e.Name, e.Account, e.Description, e.Dn]))
+            .ToArray();
+        list.BeginUpdate();
+        list.Items.Clear();
+        list.Items.AddRange(items);
+        list.EndUpdate();
+        var total = result.Entries.Count;
+        status.Text = items.Length == total
+            ? $"{result.Title}: {total} Treffer"
+            : $"{result.Title}: {items.Length} von {total} Treffern";
     }
 
     async Task RunSearch()
@@ -48,15 +81,14 @@ class MainForm : Form
         var login = new Login(server.Text.Trim(), user.Text.Trim(), password.Text);
         var includeNested = nested.Checked;
         search.Enabled = false;
+        result = null;
+        filter.Clear();
         list.Items.Clear();
         status.Text = "Suche läuft …";
         try
         {
-            var result = await Task.Run(() => AdSearch.Search(input, includeNested, login));
-            list.Items.AddRange(result.Entries
-                .Select(e => new ListViewItem([e.Name, e.Account, e.Description, e.Dn]))
-                .ToArray());
-            status.Text = $"{result.Title}: {result.Entries.Count} Treffer";
+            result = await Task.Run(() => AdSearch.Search(input, includeNested, login));
+            ShowEntries();
         }
         catch (UnauthorizedAccessException ex)
         {

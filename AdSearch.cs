@@ -6,7 +6,11 @@ namespace ADFinder;
 
 record Login(string Server, string User, string Password);
 
-record Entry(string Name, string Account, string Description, string Dn);
+record Entry(string Name, string Account, string Description, string Dn)
+{
+    public bool Matches(string filter) => new[] { Name, Account, Description, Dn }
+        .Any(field => field.Contains(filter, StringComparison.CurrentCultureIgnoreCase));
+}
 
 record Result(string Title, List<Entry> Entries);
 
@@ -142,7 +146,10 @@ static class AdSearch
     }
 
     public static bool SelfTest() =>
-        Escape(@"a*(b)\c" + "\0") == @"a\2a\28b\29\5cc\00"
+        new Entry("Vertrieb Süd", "grp_vs", "", "CN=x").Matches("SÜD")
+        && new Entry("a", "grp_vs", "", "CN=x").Matches("")
+        && !new Entry("a", "b", "c", "d").Matches("x")
+        && Escape(@"a*(b)\c" + "\0") == @"a\2a\28b\29\5cc\00"
         && Escape(@"CN=Doe\, John,DC=x") == @"CN=Doe\5c, John,DC=x"
         && Normalize(@"  FIRMA\mmuster ") == "mmuster"
         && Normalize("m.muster@firma.local") == "m.muster@firma.local"
